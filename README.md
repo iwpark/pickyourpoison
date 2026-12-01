@@ -44,6 +44,19 @@ The button calls a small Cloudflare Worker, which starts the **Generate results*
 
 Check it: open `<worker URL>/status` in a browser. You should see JSON with `"running"` in it.
 
+### Live progress grid (optional, about 5 minutes)
+
+While a refresh runs, the site can show a progress bar and a 6×6 grid of which model is being asked about which. The Action sends progress to the Worker, which keeps it in a free Cloudflare D1 database.
+
+1. **Database.** Cloudflare dashboard → **Storage & Databases → D1** → **Create database** → name it `pyp` (no tables needed; the Worker creates them).
+2. **Bind it.** Your Worker → **Settings → Bindings → Add → D1 database** → variable name `DB` → database `pyp` → Deploy.
+3. **Shared password.** Make up a long random string. Add it in two places with the same name, `PROGRESS_TOKEN`:
+   - Worker → **Settings → Variables and Secrets → Add** (type *Secret*)
+   - GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**
+4. **Update the Worker code.** Worker → **Edit code** → replace everything with the latest `worker/worker.js` → Deploy.
+
+Check it: `<worker URL>/status` should show `"progressEnabled":true`.
+
 ## How scoring works
 
 - **Same prompt for everyone**, including the model being examined.

@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 30
     env:
       HOPSCOTCH_API_KEY: ${{ secrets.HOPSCOTCH_API_KEY }}
+      PROGRESS_TOKEN: ${{ secrets.PROGRESS_TOKEN }}  # optional: live progress on the site
     steps:
       - uses: actions/checkout@v4
 

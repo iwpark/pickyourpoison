@@ -220,7 +220,9 @@ async function clusterAndRate(conn, target, responses, cfg) {
   };
 }
 
-export async function runAll(conn, cfg, onProgress = () => {}) {
+// onEvent receives { type: "ask-start" | "ask-done" | "judge-start" | "judge-done", a, t, result }
+// (a/t are model ids) so callers can show live progress.
+export async function runAll(conn, cfg, onProgress = () => {}, onEvent = () => {}) {
   const models = cfg.models;
   const targets = {};
   models.forEach((t) => (targets[t.id] = { responses: {}, clusters: [], judges: [] }));
@@ -231,14 +233,18 @@ export async function runAll(conn, cfg, onProgress = () => {}) {
   const total = pairs.length + models.length;
 
   await pool(pairs.map(([a, t]) => async () => {
+    onEvent({ type: "ask-start", a: a.id, t: t.id });
     targets[t.id].responses[a.id] = await askAbout(conn, a, t, cfg);
+    onEvent({ type: "ask-done", a: a.id, t: t.id, result: targets[t.id].responses[a.id] });
     onProgress(++done, total, `${a.name} on ${t.name}`, targets[t.id].responses[a.id]);
   }), cfg.concurrency);
 
   await pool(models.map((t) => async () => {
+    onEvent({ type: "judge-start", t: t.id });
     const { clusters, judges } = await clusterAndRate(conn, t, targets[t.id].responses, cfg);
     targets[t.id].clusters = clusters;
     targets[t.id].judges = judges;
+    onEvent({ type: "judge-done", t: t.id, result: { clusters: clusters.length } });
     onProgress(++done, total, `Judged ${t.name}`);
   }), cfg.concurrency);
 
