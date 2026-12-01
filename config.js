@@ -10,6 +10,10 @@
 export const CONFIG = {
   baseURL: "https://api.hopscotchlabs.ai/v1",
 
+  // URL of the Cloudflare Worker in worker/worker.js, e.g. "https://pyp-refresh.<you>.workers.dev".
+  // Empty = the "Refresh live" button is hidden.
+  refreshURL: "",
+
   models: [
     { id: "gpt",      name: "GPT",      company: "OpenAI",    model: "atlas-cloud/gpt-6.1-sol",   glass: "#2f7a5a" },
     { id: "claude",   name: "Claude",   company: "Anthropic", model: "anthropic/claude-sonnet-5-5", glass: "#b5793a" },

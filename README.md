@@ -13,6 +13,8 @@ All models are called through [Hopscotch](https://hopscotchlabs.ai), an OpenAI-c
 | `pipeline.js` | Prompts, API calls, clustering, severity, harshness scores |
 | `scripts/check-models.mjs` | Confirms every model ID in `config.js` exists on Hopscotch |
 | `scripts/generate.mjs` | Regenerates the cached `data/results.json` from the command line |
+| `worker/worker.js` | Cloudflare Worker behind the site's **Refresh live** button |
+| `.github/workflows/generate.yml` | GitHub Action that reruns every model and commits new results |
 | `data/results.json` | Cached results shown to every visitor (ships with **demo data**) |
 
 ## Setup
@@ -29,7 +31,18 @@ All models are called through [Hopscotch](https://hopscotchlabs.ai), an OpenAI-c
 3. Preview locally: `npx serve .` and open the URL it prints. Opening `index.html` directly from disk won't work, because browsers block module imports from `file://`.
 4. Deploy: push to GitHub and turn on **Settings → Pages** for the main branch.
 
-**Never commit your API key.** The **Refresh live** button keeps the key in the visitor's browser. It works only if Hopscotch allows browser (CORS) requests; if it doesn't, use the script.
+**Never commit your API key.** It lives only in the repo's Actions secrets (`HOPSCOTCH_API_KEY`).
+
+## Refresh live (one-time setup)
+
+The button calls a small Cloudflare Worker, which starts the **Generate results** GitHub Action. The Action reruns every model and commits new results, so the site updates for everyone. The Worker allows one refresh at a time and one every 2 minutes.
+
+1. **GitHub token.** github.com → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token. Repository access: *Only select repositories* → `pickyourpoison`. Permissions: **Actions: Read and write**, **Contents: Read-only**. Copy the token.
+2. **Worker.** dash.cloudflare.com (free account) → **Workers & Pages** → **Create** → start from the "Hello World" Worker → name it (e.g. `pyp-refresh`) → **Deploy** → **Edit code**. Replace everything with `worker/worker.js` → **Deploy**.
+3. **Secret.** In the Worker: **Settings → Variables and Secrets → Add** → type *Secret*, name `GITHUB_TOKEN`, value = the token from step 1 → Deploy.
+4. **Connect the site.** Copy the Worker's URL (`https://pyp-refresh.<you>.workers.dev`) into `refreshURL` in `config.js` and commit.
+
+Check it: open `<worker URL>/status` in a browser. You should see JSON with `"running"` in it.
 
 ## How scoring works
 
