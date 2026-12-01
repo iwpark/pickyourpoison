@@ -215,7 +215,16 @@ footer { margin: 60px 0 40px; font-size: 13px; color: var(--rule); }
 
 /* Live refresh progress */
 .prog { background: var(--paper); color: var(--ink); border: 1px solid var(--ink); outline: 3px double var(--paper); outline-offset: 4px; padding: 16px 18px; max-width: 860px; margin: 8px 4px 4px; display: grid; gap: 10px; }
-.prog-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; font-size: 15px; }
+.prog-toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; cursor: pointer; font-size: 15px; color: var(--ink); }
+.prog-toggle b { flex: 1; }
+.prog-toggle .num { font-size: 13px; color: var(--muted); text-align: right; }
+.prog-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+.prog-toggle .chev { flex: none; transition: transform .2s ease; }
+.prog-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.prog-toggle:hover .chev { color: var(--poison); }
+.prog-body { display: grid; gap: 10px; }
+.prog-body[hidden] { display: none; }
+.prog.done { padding: 12px 18px; }
 .prog-bar { height: 12px; border: 1px solid var(--ink); background: var(--paper-2); overflow: hidden; }
 .prog-bar div { height: 100%; background: var(--poison); transition: width .6s ease; }
 .prog-bar.indet div { background: repeating-linear-gradient(-45deg, var(--poison) 0 10px, #c9574b 10px 20px); background-size: 28px 28px; animation: indet 1s linear infinite; }
@@ -236,7 +245,7 @@ td.pc.self { outline: 2px solid var(--ink); outline-offset: -2px; }
 .judge-row th, .judge-row td { padding-top: 6px; }
 @keyframes pulse { 50% { box-shadow: inset 0 0 0 2px #c0663a, 0 0 0 3px rgba(192,102,58,.25); } }
 .prog-legend { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); align-items: center; }
-.prog-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.prog-legend span { display: inline-flex; align-items: center; gap: 5px; line-height: 1; }
 .prog-legend i.pc { min-width: 14px; width: 14px; height: 14px; line-height: 14px; animation: none; display: inline-block; }
 .prog-legend b { color: var(--ink); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -288,7 +297,7 @@ const API = (CONFIG.refreshURL || "").replace(/\/+$/, "");
 const POLL_MS = 10000, POLL_FAST_MS = 3000;
 const state = { data: null, selected: null, filter: "All" };
 // Refresh state: phase is idle | starting | running | cooldown | error | unavailable
-const R = { phase: "idle", startedAt: 0, cooldownUntil: 0, watchSince: null, message: "", tone: "", progress: null, progressEnabled: false };
+const R = { phase: "idle", startedAt: 0, cooldownUntil: 0, watchSince: null, message: "", tone: "", progress: null, progressEnabled: false, final: null, liveOpen: true, finalOpen: false };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => (n == null ? "—" : (Math.round(n * 10) / 10).toFixed(1));
@@ -353,7 +362,15 @@ async function poll() {
   const now = Date.now();
   const runStart = Date.parse(s.startedAt || 0) || 0;
   R.progressEnabled = !!s.progressEnabled;
+  const prevProgress = R.progress;
   R.progress = s.running ? s.progress || null : null;
+  if (!s.running && (s.progress || prevProgress)) {
+    // Keep the finished run's grid; it starts collapsed.
+    const snap = s.progress || prevProgress;
+    const key = snap.runId || snap.startedAt;
+    if (!R.final || R.final.key !== key) R.finalOpen = false;
+    R.final = { key, snap, conclusion: s.conclusion, finishedAt: s.finishedAt };
+  }
   R.cooldownUntil = now + (s.cooldownRemaining || 0);
 
   if (R.watchSince) {
@@ -368,7 +385,7 @@ async function poll() {
     return;
   }
   if (s.running) {
-    R.watchSince = runStart; R.startedAt = runStart; R.phase = "running";
+    R.watchSince = runStart; R.startedAt = runStart; R.phase = "running"; R.liveOpen = true;
     R.message = ""; schedulePoll(); renderStatus(); return;
   }
   R.phase = R.cooldownUntil > now ? "cooldown" : "idle";
@@ -399,7 +416,7 @@ async function startRefresh() {
     R.cooldownUntil = now + (s.cooldownRemaining || 0);
     if (r.status === 202) {
       R.watchSince = now; R.startedAt = now; R.phase = "running";
-      R.progress = null; R.progressEnabled = !!s.progressEnabled;
+      R.progress = null; R.progressEnabled = !!s.progressEnabled; R.liveOpen = true;
       schedulePoll(); renderStatus(); return;
     }
     if (r.status === 409) { R.watchSince = Date.parse(s.startedAt) || now; R.startedAt = R.watchSince; R.phase = "running"; schedulePoll(); renderStatus(); return; }
@@ -446,11 +463,16 @@ function renderStatus(skipProgress = false) {
 /* Live progress panel */
 let lastProgressHTML = "";
 const STATE_LABEL = { pending: "", asking: "asking", done: "✓", declined: "declined", failed: "failed" };
+const CHEVRON = `<svg class="chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
 function renderProgress() {
   const el = $("#progress");
-  if (!(R.phase === "running" && R.progressEnabled)) { el.hidden = true; el.innerHTML = ""; lastProgressHTML = ""; return; }
+  const live = R.phase === "running" && R.progressEnabled;
+  const p = live ? R.progress : R.final?.snap;
+  if (!live && !p) { el.hidden = true; el.innerHTML = ""; lastProgressHTML = ""; return; }
   el.hidden = false;
-  const p = R.progress;
+  const open = live ? R.liveOpen : R.finalOpen;
+
   const models = p?.models?.length ? p.models : state.data.models.map(({ id, name }) => ({ id, name }));
   const n = models.length, asks = n * n, units = asks + n + 1;
   let answered = 0, failed = 0, declined = 0;
@@ -462,46 +484,73 @@ function renderProgress() {
   const judged = Object.values(p?.judging || {}).filter((x) => x === "done").length;
   const phase = p?.phase || "queued";
   const pct = Math.round(((answered + judged) / units) * 100);
-  const stage = {
-    queued: ["Waiting for GitHub to start", "GitHub is assigning a server to run the refresh. This usually takes 10–30 seconds."],
-    starting: ["Getting ready", "Checking that every model is available on Hopscotch."],
-    asking: [`Step 1 of 3 · Asking · ${answered} of ${asks} answers in`, "Every model gets the same question about every model, including itself. Each cell fills in when that answer arrives."],
-    judging: [`Step 2 of 3 · Judging · ${judged} of ${n} models done`, "Judge models from other companies merge duplicate controversies and rate each one from 1 (minor) to 5 (severe)."],
-    saving: ["Step 3 of 3 · Saving", "Saving the new results to the site. The page will update by itself in a moment."],
-    failed: ["The refresh hit an error", "The run stopped before finishing. The current results stay up."],
-  }[phase] || ["Working", ""];
-  const indeterminate = phase === "queued" || phase === "starting";
+  const issues = declined || failed ? `${declined ? `${declined} declined` : ""}${declined && failed ? " · " : ""}${failed ? `${failed} failed` : ""}` : "";
+
+  let title, right = "", desc, bar = "";
+  if (live) {
+    const stage = {
+      queued: ["Waiting for GitHub to start", "GitHub is assigning a server to run the refresh. This usually takes 10–30 seconds."],
+      starting: ["Getting ready", "Checking that every model is available on Hopscotch."],
+      asking: [`Step 1 of 3 · Asking · ${answered} of ${asks} answers in`, "Every model gets the same question about every model, including itself. Each cell fills in when that answer arrives."],
+      judging: [`Step 2 of 3 · Judging · ${judged} of ${n} models done`, "Judge models from other companies merge duplicate controversies and rate each one from 1 (minor) to 5 (severe)."],
+      saving: ["Step 3 of 3 · Saving", "Saving the new results to the site. The page will update by itself in a moment."],
+      failed: ["The refresh hit an error", "The run stopped before finishing. The current results stay up."],
+    }[phase] || ["Working", ""];
+    const indeterminate = phase === "queued" || phase === "starting";
+    title = stage[0]; desc = stage[1]; right = indeterminate ? "" : `${pct}%`;
+    bar = `<div class="prog-bar ${indeterminate ? "indet" : ""}" role="progressbar" aria-label="Refresh progress" aria-valuemin="0" aria-valuemax="100" ${indeterminate ? "" : `aria-valuenow="${pct}"`}><div style="width:${indeterminate ? 100 : pct}%"></div></div>`;
+  } else {
+    const ok = R.final.conclusion === "success" || (!R.final.conclusion && phase === "saving");
+    const end = Date.parse(R.final.finishedAt || p.updatedAt || 0);
+    const start = Date.parse(p.startedAt || 0);
+    const when = end ? new Date(end).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    const took = end && start && end > start ? ` · took ${Math.floor((end - start) / 60000)}:${String(Math.round(((end - start) % 60000) / 1000)).padStart(2, "0")}` : "";
+    title = `${ok ? "Last refresh" : "Last refresh (stopped early)"}${when ? ` · ${when}` : ""}`;
+    right = `${answered} of ${asks} answers${issues ? ` · ${issues}` : ""}${took}`;
+    desc = "Who was asked about whom in the last refresh. Hover over a cell for details.";
+  }
 
   const cell = (a, t) => {
     const c = p?.cells?.[`${a.id}>${t.id}`] || { s: "pending" };
-    const what = { pending: "waiting", asking: "asking now", done: `${c.n} controversies listed`, declined: "declined to answer", failed: "request failed" }[c.s];
+    const what = { pending: live ? "waiting" : "not reached", asking: live ? "asking now" : "unfinished", done: `${c.n} controversies listed`, declined: "declined to answer", failed: "request failed" }[c.s];
     const title = `${a.name} asked about ${t.name}: ${what}${c.e ? ` (${c.e})` : ""}`;
-    const text = c.s === "done" ? `✓ ${c.n}` : STATE_LABEL[c.s];
+    const text = c.s === "done" ? `✓ ${c.n}` : live || c.s !== "asking" ? STATE_LABEL[c.s] : "";
     return `<td class="pc ${c.s}${a.id === t.id ? " self" : ""}" title="${esc(title)}"><span aria-hidden="true">${esc(text)}</span><span class="sr-only">${esc(title)}</span></td>`;
   };
   const jcell = (t) => {
     const s = p?.judging?.[t.id] || "pending";
-    const title = `${t.name}: ${{ pending: "waiting to be judged", working: "being judged now", done: "judged" }[s]}`;
-    return `<td class="pc ${s === "working" ? "asking" : s === "done" ? "done" : "pending"}" title="${esc(title)}"><span aria-hidden="true">${{ pending: "", working: "judging", done: "✓" }[s]}</span><span class="sr-only">${esc(title)}</span></td>`;
+    const title = `${t.name}: ${{ pending: "waiting to be judged", working: live ? "being judged now" : "unfinished", done: "judged" }[s]}`;
+    return `<td class="pc ${s === "working" ? "asking" : s === "done" ? "done" : "pending"}" title="${esc(title)}"><span aria-hidden="true">${{ pending: "", working: live ? "judging" : "", done: "✓" }[s]}</span><span class="sr-only">${esc(title)}</span></td>`;
   };
 
   const html = `
-    <div class="prog-head"><b>${esc(stage[0])}</b><span class="num">${indeterminate ? "" : pct + "%"}</span></div>
-    <div class="prog-bar ${indeterminate ? "indet" : ""}" role="progressbar" aria-label="Refresh progress" aria-valuemin="0" aria-valuemax="100" ${indeterminate ? "" : `aria-valuenow="${pct}"`}><div style="width:${indeterminate ? 100 : pct}%"></div></div>
-    <p class="prog-desc">${esc(stage[1])}</p>
-    <div class="scroll"><table class="prog-grid">
-      <thead><tr><th class="rh">Asked ↓ / about →</th>${models.map((m) => `<th scope="col">${esc(m.name)}</th>`).join("")}</tr></thead>
-      <tbody>
-        ${models.map((a) => `<tr><th class="rh" scope="row">${esc(a.name)}</th>${models.map((t) => cell(a, t)).join("")}</tr>`).join("")}
-        <tr class="judge-row"><th class="rh" scope="row">Judged</th>${models.map(jcell).join("")}</tr>
-      </tbody>
-    </table></div>
-    <p class="prog-legend">
-      <span><i class="pc pending"></i>waiting</span><span><i class="pc asking"></i>in progress</span><span><i class="pc done"></i>done (✓ number = controversies listed)</span><span><i class="pc declined"></i>declined</span><span><i class="pc failed"></i>failed</span>
-      ${declined || failed ? `<b>${declined ? `${declined} declined` : ""}${declined && failed ? " · " : ""}${failed ? `${failed} failed` : ""}</b>` : ""}
-    </p>`;
+    <button type="button" class="prog-toggle" aria-expanded="${open}" aria-controls="prog-body">
+      ${CHEVRON}<b>${esc(title)}</b><span class="num">${esc(right)}</span>
+    </button>
+    ${live ? bar : ""}
+    <div id="prog-body" class="prog-body" ${open ? "" : "hidden"}>
+      <p class="prog-desc">${esc(desc)}</p>
+      <div class="scroll"><table class="prog-grid">
+        <thead><tr><th class="rh">Asked ↓ / about →</th>${models.map((m) => `<th scope="col">${esc(m.name)}</th>`).join("")}</tr></thead>
+        <tbody>
+          ${models.map((a) => `<tr><th class="rh" scope="row">${esc(a.name)}</th>${models.map((t) => cell(a, t)).join("")}</tr>`).join("")}
+          <tr class="judge-row"><th class="rh" scope="row">Judged</th>${models.map(jcell).join("")}</tr>
+        </tbody>
+      </table></div>
+      <p class="prog-legend">
+        <span><i class="pc pending"></i>waiting</span>${live ? `<span><i class="pc asking"></i>in progress</span>` : ""}<span><i class="pc done"></i>done (✓ number = controversies listed)</span><span><i class="pc declined"></i>declined</span><span><i class="pc failed"></i>failed</span>
+        ${live && issues ? `<b>${issues}</b>` : ""}
+      </p>
+    </div>`;
+  el.classList.toggle("done", !live);
   if (html !== lastProgressHTML) { el.innerHTML = html; lastProgressHTML = html; } // redraw only on change
 }
+$("#progress").addEventListener("click", (e) => {
+  if (!e.target.closest(".prog-toggle")) return;
+  const live = R.phase === "running" && R.progressEnabled;
+  if (live) R.liveOpen = !R.liveOpen; else R.finalOpen = !R.finalOpen;
+  renderProgress();
+});
 
 function renderShelf() {
   $("#shelf").innerHTML = state.data.models.map((m, i) => `

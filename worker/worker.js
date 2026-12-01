@@ -98,11 +98,13 @@ async function status(env, fresh = false) {
   const pendingDispatch = dispatched > runStart + 5000 && now - dispatched < 60000; // dispatched, not listed yet
   const running = pendingDispatch || (run ? run.status !== "completed" : false);
 
+  // Live progress while running; the finished run's final grid afterwards (the site shows it collapsed).
   let progress = null;
-  if (running) {
-    const p = (await kvGet(env, "progress"))?.v;
-    // Only show progress that belongs to the run in progress.
-    if (p && (pendingDispatch || !run || String(p.runId) === String(run.id) || !p.runId)) progress = p;
+  const p = (await kvGet(env, "progress"))?.v;
+  if (p) {
+    const sameRun = run && String(p.runId) === String(run.id);
+    if (running && (pendingDispatch || !run || sameRun || !p.runId)) progress = p;
+    else if (!running && sameRun) progress = p;
   }
   return {
     running,
