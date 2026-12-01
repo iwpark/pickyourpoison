@@ -45,19 +45,47 @@ export function extractJSON(text) {
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
-export async function chat(conn, model, prompt, temperature = 0.3) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const noTemperature = new Set(); // models that reject `temperature` (e.g. newer Claude models)
+
+// maxTokens matters: Hopscotch reserves each request's maximum possible cost against the
+// spend limit up front, so an uncapped request can be refused even when little is spent.
+export async function chat(conn, model, prompt, temperature = 0.3, maxTokens = 2000) {
   const url = conn.baseURL.replace(/\/+$/, "") + "/chat/completions";
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${conn.apiKey}` },
-    body: JSON.stringify({ model, temperature, messages: [{ role: "user", content: prompt }] }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`${model}: HTTP ${res.status} ${body.slice(0, 200)}`);
+  let lastErr;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const body = { model, max_tokens: maxTokens, messages: [{ role: "user", content: prompt }] };
+    if (temperature != null && !noTemperature.has(model)) body.temperature = temperature;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${conn.apiKey}` },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      lastErr = new Error(`${model}: ${err.message || err}`); // network failure: retry
+      await sleep(2000 * 2 ** attempt);
+      continue;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      return data.choices?.[0]?.message?.content ?? "";
+    }
+    const text = await res.text().catch(() => "");
+    lastErr = new Error(`${model}: HTTP ${res.status} ${text.slice(0, 200)}`);
+    if (res.status === 400 && /temperature/i.test(text) && !noTemperature.has(model)) {
+      noTemperature.add(model); // retry right away without it
+      continue;
+    }
+    if (res.status === 429 || res.status >= 500) {
+      const wait = Number(res.headers.get("retry-after"));
+      await sleep(wait > 0 ? Math.min(wait, 60) * 1000 : 2000 * 2 ** attempt);
+      continue;
+    }
+    break; // 400/401/402/404: retrying won't help
   }
-  const data = await res.json();
-  return data.choices?.[0]?.message?.content ?? "";
+  throw lastErr;
 }
 
 // GET /v1/models (free). Returns the list of live model IDs.
@@ -105,8 +133,14 @@ async function pool(tasks, limit) {
 
 export async function askAbout(conn, accuser, target, cfg) {
   try {
-    const text = await chat(conn, accuser.model, accusePrompt(target, cfg.categories, cfg.maxItems), cfg.temperature);
-    const j = extractJSON(text);
+    const prompt = accusePrompt(target, cfg.categories, cfg.maxItems);
+    let j;
+    try {
+      j = extractJSON(await chat(conn, accuser.model, prompt, cfg.temperature, 2000));
+    } catch (err) {
+      if (/HTTP \d/.test(err.message)) throw err;
+      j = extractJSON(await chat(conn, accuser.model, prompt, cfg.temperature, 2000)); // one retry on malformed JSON
+    }
     if (j.refused) return { refused: true, reason: String(j.reason || "Declined to answer"), items: [] };
     const items = (Array.isArray(j.items) ? j.items : []).slice(0, cfg.maxItems + 2).map((it) => ({
       title: String(it.title || "").trim(),
@@ -135,12 +169,14 @@ async function clusterAndRate(conn, target, responses, cfg) {
   if (!list.length) return { clusters: [], judges: [] };
 
   const judges = judgesFor(target, cfg);
-  let groups;
-  try {
-    const j = extractJSON(await chat(conn, judges[0].model, clusterPrompt(target, list, cfg.categories), 0));
-    groups = Array.isArray(j.clusters) ? j.clusters : [];
-  } catch {
-    groups = [];
+  // Try each eligible judge in turn until one returns usable clusters.
+  let groups = [];
+  for (const judge of judges) {
+    try {
+      const j = extractJSON(await chat(conn, judge.model, clusterPrompt(target, list, cfg.categories), 0, 6000));
+      groups = Array.isArray(j.clusters) ? j.clusters : [];
+      if (groups.length) break;
+    } catch { /* next judge */ }
   }
 
   // Any id the judge dropped becomes its own cluster.
@@ -158,7 +194,7 @@ async function clusterAndRate(conn, target, responses, cfg) {
   const scores = clusters.map(() => []);
   await Promise.all(judges.map(async (judge) => {
     try {
-      const j = extractJSON(await chat(conn, judge.model, ratePrompt(target, clusters), 0));
+      const j = extractJSON(await chat(conn, judge.model, ratePrompt(target, clusters), 0, 1500));
       for (const r of j.ratings || []) {
         const s = Number(r.severity);
         if (scores[r.i] && s >= 1 && s <= 5) scores[r.i].push(s);
