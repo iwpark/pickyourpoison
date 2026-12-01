@@ -12,7 +12,7 @@ export const CONFIG = {
 
   // URL of the Cloudflare Worker in worker/worker.js, e.g. "https://pyp-refresh.<you>.workers.dev".
   // Empty = the "Refresh live" button is hidden.
-  refreshURL: "",
+  refreshURL: "https://pyp-refresh.iwpark-134.workers.dev",
 
   models: [
     { id: "gpt",      name: "GPT",      company: "OpenAI",    model: "atlas-cloud/gpt-6.1-sol",   glass: "#2f7a5a" },
